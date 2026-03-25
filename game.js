@@ -16,8 +16,9 @@ const TERRAIN = {
   STONE: 2,
   WATER: 3,
   SOURCE: 4,
-  DRAIN: 5,
-  MUD: 6
+  OBJECT: 5,
+  MUD: 6,
+  SAND: 7
 };
 
 // Colors
@@ -27,26 +28,30 @@ const COLORS = {
   [TERRAIN.STONE]: '#888',
   [TERRAIN.WATER]: '#4a90e2',
   [TERRAIN.SOURCE]: '#6aa7f0',
-  [TERRAIN.DRAIN]: '#e24a4a',
-  [TERRAIN.MUD]: '#3d3020'
+  [TERRAIN.OBJECT]: '#ffd700',
+  [TERRAIN.MUD]: '#3d3020',
+  [TERRAIN.SAND]: '#c2b280'
 };
 
 // Stability values (how resistant to erosion)
 const STABILITY = {
   [TERRAIN.DIRT]: 3,
   [TERRAIN.STONE]: 8,
-  [TERRAIN.MUD]: 1
+  [TERRAIN.MUD]: 1,
+  [TERRAIN.SAND]: 0
 };
 
 // Game state
 let grid = [];
+let pressure = []; // Water pressure grid
 let waterParticles = [];
 let sourcePos = null;
-let drainPos = null;
+let objectPos = null;
 let currentTool = 'dig';
-let waterCollected = 0;
-let totalWaterSpawned = 0;
+let objectsCollected = 0;
+let totalObjects = 0;
 let isMouseDown = false;
+let selectedCell = null; // For moving terrain
 
 // Initialize
 function init() {
@@ -72,9 +77,10 @@ function resizeCanvas() {
 
 function generateWorld() {
   grid = Array(GRID_HEIGHT).fill(0).map(() => Array(GRID_WIDTH).fill(0));
+  pressure = Array(GRID_HEIGHT).fill(0).map(() => Array(GRID_WIDTH).fill(0));
   waterParticles = [];
-  waterCollected = 0;
-  totalWaterSpawned = 0;
+  objectsCollected = 0;
+  totalObjects = 3 + Math.floor(Math.random() * 3);
   
   // Fill with terrain
   for (let y = 0; y < GRID_HEIGHT; y++) {
@@ -109,21 +115,19 @@ function generateWorld() {
     }
   }
   
-  // Place drain (bottom area)
-  drainPos = {
-    x: Math.floor(10 + Math.random() * (GRID_WIDTH - 20)),
-    y: GRID_HEIGHT - Math.floor(3 + Math.random() * 3)
-  };
-  grid[drainPos.y][drainPos.x] = TERRAIN.DRAIN;
-  
-  // Clear area around drain
-  for (let dy = -1; dy <= 1; dy++) {
-    for (let dx = -1; dx <= 1; dx++) {
-      const nx = drainPos.x + dx;
-      const ny = drainPos.y + dy;
-      if (isValid(nx, ny) && !(dx === 0 && dy === 0)) {
-        grid[ny][nx] = TERRAIN.AIR;
+  // Place collectible objects randomly
+  for (let i = 0; i < totalObjects; i++) {
+    let placed = false;
+    let attempts = 0;
+    while (!placed && attempts < 100) {
+      const ox = Math.floor(10 + Math.random() * (GRID_WIDTH - 20));
+      const oy = Math.floor(15 + Math.random() * (GRID_HEIGHT - 25));
+      
+      if (grid[oy][ox] === TERRAIN.AIR || grid[oy][ox] === TERRAIN.DIRT) {
+        grid[oy][ox] = TERRAIN.OBJECT;
+        placed = true;
       }
+      attempts++;
     }
   }
 }
@@ -139,6 +143,7 @@ function setupInput() {
       document.querySelectorAll('.tool-btn').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
       currentTool = btn.dataset.tool;
+      selectedCell = null;
     });
   });
   
@@ -190,11 +195,26 @@ function handleEnd(e) {
 function applyTool(x, y) {
   const cell = grid[y][x];
   
-  if (cell === TERRAIN.SOURCE || cell === TERRAIN.DRAIN) return;
+  if (cell === TERRAIN.SOURCE) return;
   
   if (currentTool === 'dig') {
-    if (cell !== TERRAIN.AIR && cell !== TERRAIN.WATER) {
-      grid[y][x] = TERRAIN.AIR;
+    if (!selectedCell) {
+      // First click - select cell to move
+      if (cell !== TERRAIN.AIR && cell !== TERRAIN.WATER) {
+        selectedCell = { x, y, type: cell };
+        grid[y][x] = TERRAIN.AIR;
+      }
+    } else {
+      // Second click - place selected cell
+      if (cell === TERRAIN.AIR) {
+        grid[y][x] = selectedCell.type;
+        selectedCell = null;
+      }
+    }
+    
+    // Convert stone to sand when dug
+    if (cell === TERRAIN.STONE && !selectedCell) {
+      grid[y][x] = TERRAIN.SAND;
     }
   } else if (currentTool === 'build') {
     if (cell === TERRAIN.AIR) {
@@ -233,22 +253,38 @@ function updateWater() {
     const gridX = Math.floor(particle.x);
     const gridY = Math.floor(particle.y);
     
-    // Check drain
-    if (gridX === drainPos.x && gridY === drainPos.y) {
-      waterCollected++;
-      continue;
-    }
-    
-    // Out of bounds
+    // Out of bounds - remove
     if (!isValid(gridX, gridY)) {
       continue;
     }
     
     const cell = grid[gridY][gridX];
     
+    // Collect objects
+    if (cell === TERRAIN.OBJECT) {
+      grid[gridY][gridX] = TERRAIN.AIR;
+      objectsCollected++;
+    }
+    
     // Hit solid terrain
-    if (cell === TERRAIN.DIRT || cell === TERRAIN.STONE || cell === TERRAIN.MUD) {
-      // Bounce/settle
+    if (cell === TERRAIN.DIRT || cell === TERRAIN.STONE || cell === TERRAIN.MUD || 
+        cell === TERRAIN.SAND) {
+      // Settle into water if velocity is low
+      if (Math.abs(particle.vy) < 0.5 && Math.abs(particle.vx) < 0.3) {
+        // Find air cell above to place water
+        let placeY = gridY;
+        while (placeY > 0 && (grid[placeY][gridX] === TERRAIN.DIRT || 
+               grid[placeY][gridX] === TERRAIN.STONE || grid[placeY][gridX] === TERRAIN.MUD ||
+               grid[placeY][gridX] === TERRAIN.SAND)) {
+          placeY--;
+        }
+        if (isValid(gridX, placeY) && grid[placeY][gridX] === TERRAIN.AIR) {
+          grid[placeY][gridX] = TERRAIN.WATER;
+        }
+        continue;
+      }
+      
+      // Bounce
       particle.vy *= -0.3;
       particle.vx *= 0.8;
       
@@ -262,20 +298,28 @@ function updateWater() {
       else if (right && !left) particle.vx += 0.5;
       else if (left && right) particle.vx += (Math.random() - 0.5);
       
-      // Erode terrain
-      if (Math.random() < 0.02) {
+      // Erode terrain based on velocity
+      if (particle.vy > 0.5 && Math.random() < 0.03) {
         erode(gridX, gridY);
       }
       
       particle.y = gridY - 0.1;
     }
-    
-    // Check if settled (place as static water)
-    if (Math.abs(particle.vy) < 0.1 && Math.abs(particle.vx) < 0.1) {
-      if (isValid(gridX, gridY) && grid[gridY][gridX] === TERRAIN.AIR) {
-        grid[gridY][gridX] = TERRAIN.WATER;
+    // Hit water - settle into it
+    else if (cell === TERRAIN.WATER) {
+      if (Math.abs(particle.vy) < 0.4) {
+        // Just remove particle, water is already there
+        continue;
       }
-      continue;
+      // Otherwise keep moving through
+    }
+    // In air - keep falling
+    else if (cell === TERRAIN.AIR) {
+      // Check if should settle
+      if (Math.abs(particle.vy) < 0.2 && Math.abs(particle.vx) < 0.2) {
+        grid[gridY][gridX] = TERRAIN.WATER;
+        continue;
+      }
     }
     
     newParticles.push(particle);
@@ -288,14 +332,19 @@ function erode(x, y) {
   const cell = grid[y][x];
   
   if (cell === TERRAIN.DIRT) {
-    if (Math.random() < 0.3) {
-      grid[y][x] = TERRAIN.MUD;
-    } else {
+    // Dirt erodes to mud
+    grid[y][x] = TERRAIN.MUD;
+    checkStability(x, y);
+  } else if (cell === TERRAIN.MUD) {
+    // Mud dissolves into water/air
+    if (Math.random() < 0.5) {
       grid[y][x] = TERRAIN.AIR;
     }
-    checkStability(x, y);
   } else if (cell === TERRAIN.STONE && Math.random() < 0.05) {
     grid[y][x] = TERRAIN.DIRT;
+  } else if (cell === TERRAIN.SAND) {
+    // Sand is easily eroded
+    grid[y][x] = TERRAIN.AIR;
   }
 }
 
@@ -313,17 +362,22 @@ function checkStability(x, y) {
       const cell = grid[ny][nx];
       
       // Check if terrain should collapse
-      if (cell === TERRAIN.DIRT || cell === TERRAIN.MUD) {
+      if (cell === TERRAIN.DIRT || cell === TERRAIN.MUD || cell === TERRAIN.SAND) {
         const below = isValid(nx, ny + 1) ? grid[ny + 1][nx] : TERRAIN.STONE;
-        const hasSupport = below === TERRAIN.DIRT || below === TERRAIN.STONE || below === TERRAIN.MUD;
+        const hasSupport = below === TERRAIN.DIRT || below === TERRAIN.STONE || 
+                          below === TERRAIN.MUD || below === TERRAIN.SAND;
         
         if (!hasSupport && Math.random() < 0.4) {
           grid[ny][nx] = TERRAIN.AIR;
           
-          // Mudslide effect
+          // Material flow down
           if (cell === TERRAIN.MUD && Math.random() < 0.7) {
             if (isValid(nx, ny + 1) && grid[ny + 1][nx] === TERRAIN.AIR) {
               grid[ny + 1][nx] = TERRAIN.MUD;
+            }
+          } else if (cell === TERRAIN.SAND && Math.random() < 0.9) {
+            if (isValid(nx, ny + 1) && grid[ny + 1][nx] === TERRAIN.AIR) {
+              grid[ny + 1][nx] = TERRAIN.SAND;
             }
           }
         }
@@ -332,23 +386,85 @@ function checkStability(x, y) {
   }
 }
 
+function calculatePressure() {
+  // Reset pressure
+  for (let y = 0; y < GRID_HEIGHT; y++) {
+    for (let x = 0; x < GRID_WIDTH; x++) {
+      pressure[y][x] = 0;
+    }
+  }
+  
+  // Calculate water pressure from above
+  for (let y = GRID_HEIGHT - 1; y >= 0; y--) {
+    for (let x = 0; x < GRID_WIDTH; x++) {
+      if (grid[y][x] === TERRAIN.WATER) {
+        pressure[y][x] = 1;
+        if (isValid(x, y - 1) && grid[y - 1][x] === TERRAIN.WATER) {
+          pressure[y][x] += pressure[y - 1][x];
+        }
+      }
+    }
+  }
+}
+
 function updateStaticWater() {
-  // Make static water flow
+  calculatePressure();
+  
+  // Make static water flow based on pressure
   for (let y = GRID_HEIGHT - 2; y >= 0; y--) {
     for (let x = 0; x < GRID_WIDTH; x++) {
       if (grid[y][x] === TERRAIN.WATER) {
+        const currentPressure = pressure[y][x];
+        
         // Try to flow down
         if (isValid(x, y + 1) && grid[y + 1][x] === TERRAIN.AIR) {
           grid[y][x] = TERRAIN.AIR;
           grid[y + 1][x] = TERRAIN.WATER;
         }
-        // Try to flow sideways
-        else if (Math.random() < 0.3) {
-          const dir = Math.random() < 0.5 ? -1 : 1;
-          if (isValid(x + dir, y) && grid[y][x + dir] === TERRAIN.AIR) {
+        // Try to flow sideways based on pressure difference
+        else {
+          const leftPressure = isValid(x - 1, y) ? pressure[y][x - 1] : 999;
+          const rightPressure = isValid(x + 1, y) ? pressure[y][x + 1] : 999;
+          
+          // Flow to lower pressure side
+          if (grid[y][x - 1] === TERRAIN.AIR && leftPressure < currentPressure - 1) {
             grid[y][x] = TERRAIN.AIR;
-            grid[y][x + dir] = TERRAIN.WATER;
+            grid[y][x - 1] = TERRAIN.WATER;
+          } else if (grid[y][x + 1] === TERRAIN.AIR && rightPressure < currentPressure - 1) {
+            grid[y][x] = TERRAIN.AIR;
+            grid[y][x + 1] = TERRAIN.WATER;
           }
+          // Equal pressure - random flow
+          else if (Math.random() < 0.2) {
+            const dir = Math.random() < 0.5 ? -1 : 1;
+            if (isValid(x + dir, y) && grid[y][x + dir] === TERRAIN.AIR) {
+              grid[y][x] = TERRAIN.AIR;
+              grid[y][x + dir] = TERRAIN.WATER;
+            }
+          }
+        }
+        
+        // High pressure erodes terrain below
+        if (currentPressure > 5 && Math.random() < 0.01) {
+          if (isValid(x, y + 1)) {
+            erode(x, y + 1);
+          }
+        }
+      }
+    }
+  }
+  
+  // Sand falls
+  for (let y = GRID_HEIGHT - 2; y >= 0; y--) {
+    for (let x = 0; x < GRID_WIDTH; x++) {
+      if (grid[y][x] === TERRAIN.SAND) {
+        if (isValid(x, y + 1) && grid[y + 1][x] === TERRAIN.AIR) {
+          grid[y][x] = TERRAIN.AIR;
+          grid[y + 1][x] = TERRAIN.SAND;
+        } else if (isValid(x, y + 1) && grid[y + 1][x] === TERRAIN.WATER) {
+          // Sand displaces water
+          grid[y][x] = TERRAIN.WATER;
+          grid[y + 1][x] = TERRAIN.SAND;
         }
       }
     }
@@ -381,14 +497,25 @@ function render() {
     );
   }
   
-  // Update UI
-  const percentage = totalWaterSpawned > 0 
-    ? Math.floor((waterCollected / totalWaterSpawned) * 100) 
-    : 0;
-  scoreEl.textContent = percentage + '%';
+  // Draw selected cell indicator
+  if (selectedCell) {
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(
+      selectedCell.x * cellSize,
+      selectedCell.y * cellSize,
+      cellSize,
+      cellSize
+    );
+  }
   
-  if (percentage >= 50) {
-    statusEl.textContent = 'Success! Water flowing';
+  // Update UI
+  scoreEl.textContent = objectsCollected + '/' + totalObjects;
+  
+  if (objectsCollected >= totalObjects) {
+    statusEl.textContent = 'All objects collected!';
+  } else {
+    statusEl.textContent = 'Collect golden objects';
   }
 }
 
