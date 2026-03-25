@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Water Flow</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    body {
+      background: #1a1a1a;
+      font-family: monospace;
+      overflow: hidden;
+      width: 100vw;
+      height: 100vh;
+    }
+
+    #game-container {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+    }
+
+    #canvas {
+      flex: 1;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+    }
+
+    #ui {
+      background: rgba(0, 0, 0, 0.8);
+      color: #fff;
+      padding: 8px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      gap: 12px;
+    }
+
+    .tool-btn {
+      background: #333;
+      border: 2px solid #555;
+      color: #fff;
+      padding: 8px 12px;
+      cursor: pointer;
+      font-family: monospace;
+      font-size: 12px;
+      min-width: 44px;
+      min-height: 44px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .tool-btn.active {
+      background: #4a90e2;
+      border-color: #6aa7f0;
+    }
+
+    .tool-btn:active {
+      transform: scale(0.95);
+    }
+
+    #info {
+      flex: 1;
+      text-align: center;
+    }
+
+    .tools {
+      display: flex;
+      gap: 4px;
+    }
+  </style>
+</head>
+<body>
+  <div id="game-container">
+    <canvas id="canvas"></canvas>
+    <div id="ui">
+      <div class="tools">
+        <button class="tool-btn active" data-tool="dig">⛏</button>
+        <button class="tool-btn" data-tool="build">🧱</button>
+      </div>
+      <div id="info">
+        <span id="status">Guide water to drain</span>
+      </div>
+      <div id="score">0%</div>
+    </div>
+  </div>
+  <script type="module" src="game.js"></script>
+<script defer src="https://static.cloudflareinsights.com/beacon.min.js/v8c78df7c7c0f484497ecbca7046644da1771523124516" integrity="sha512-8DS7rgIrAmghBFwoOTujcf6D9rXvH8xm8JQ1Ja01h9QX8EzXldiszufYa4IFfKdLUKTTrnSFXLDkUEOTrZQ8Qg==" data-cf-beacon='{"version":"2024.11.0","token":"4c6229722a6346bc8eb5cb0e5eae5d41","server_timing":{"name":{"cfCacheStatus":true,"cfEdge":true,"cfExtPri":true,"cfL4":true,"cfOrigin":true,"cfSpeedBrain":true},"location_startswith":null}}' crossorigin="anonymous"></script>
+</body>
+</html>
