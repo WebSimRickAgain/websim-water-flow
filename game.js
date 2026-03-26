@@ -319,19 +319,27 @@ function updateWater() {
         }
       }
       
-      // 2. Equalize water levels horizontally (pressure equilibrium)
-      if (amount > COMPRESSION) {
+      // 2. Horizontal spreading - only if blocked below or nearly full
+      const below = isValid(x, y + 1) ? grid[y + 1][x] : TERRAIN.STONE;
+      const blockedBelow = below !== TERRAIN.AIR && below !== TERRAIN.WATER;
+      const belowFull = isValid(x, y + 1) && below === TERRAIN.WATER && newWaterLevel[y + 1][x] >= MAX_WATER * 0.9;
+      
+      if ((blockedBelow || belowFull) && amount > MIN_FLOW * 2) {
         const neighbors = [];
         
         // Check left
         if (isValid(x - 1, y)) {
           const left = grid[y][x - 1];
           if (left === TERRAIN.AIR || left === TERRAIN.WATER) {
-            neighbors.push({
-              x: x - 1,
-              y: y,
-              level: newWaterLevel[y][x - 1]
-            });
+            const leftBelow = isValid(x - 1, y + 1) ? grid[y + 1][x - 1] : TERRAIN.STONE;
+            const canSpread = leftBelow !== TERRAIN.AIR && leftBelow !== TERRAIN.WATER;
+            if (canSpread || (leftBelow === TERRAIN.WATER && newWaterLevel[y + 1][x - 1] >= MAX_WATER * 0.5)) {
+              neighbors.push({
+                x: x - 1,
+                y: y,
+                level: newWaterLevel[y][x - 1]
+              });
+            }
           }
         }
         
@@ -339,33 +347,37 @@ function updateWater() {
         if (isValid(x + 1, y)) {
           const right = grid[y][x + 1];
           if (right === TERRAIN.AIR || right === TERRAIN.WATER) {
-            neighbors.push({
-              x: x + 1,
-              y: y,
-              level: newWaterLevel[y][x + 1]
-            });
+            const rightBelow = isValid(x + 1, y + 1) ? grid[y + 1][x + 1] : TERRAIN.STONE;
+            const canSpread = rightBelow !== TERRAIN.AIR && rightBelow !== TERRAIN.WATER;
+            if (canSpread || (rightBelow === TERRAIN.WATER && newWaterLevel[y + 1][x + 1] >= MAX_WATER * 0.5)) {
+              neighbors.push({
+                x: x + 1,
+                y: y,
+                level: newWaterLevel[y][x + 1]
+              });
+            }
           }
         }
         
         if (neighbors.length > 0) {
-          // Calculate average level for equilibrium
+          // Equalize levels with neighbors
           const totalLevel = neighbors.reduce((sum, n) => sum + n.level, amount);
           const avgLevel = totalLevel / (neighbors.length + 1);
           
-          // Only flow if we're above average and above compression threshold
-          if (amount > avgLevel + COMPRESSION) {
-            const excessPerCell = (amount - avgLevel) / (neighbors.length + 1);
-            const flowPerNeighbor = Math.min(excessPerCell, FLOW_RATE);
-            
+          if (amount > avgLevel) {
             neighbors.forEach(n => {
-              const space = MAX_WATER - n.level;
-              const actualFlow = Math.min(flowPerNeighbor, space);
-              
-              if (actualFlow > MIN_FLOW) {
-                amount -= actualFlow;
-                newWaterLevel[n.y][n.x] = n.level + actualFlow;
-                if (grid[n.y][n.x] === TERRAIN.AIR) {
-                  grid[n.y][n.x] = TERRAIN.WATER;
+              const diff = amount - n.level;
+              if (diff > MIN_FLOW) {
+                const flowAmount = Math.min(diff * 0.5, FLOW_RATE, amount - avgLevel);
+                const space = MAX_WATER - n.level;
+                const actualFlow = Math.min(flowAmount, space);
+                
+                if (actualFlow > MIN_FLOW) {
+                  amount -= actualFlow;
+                  newWaterLevel[n.y][n.x] = n.level + actualFlow;
+                  if (grid[n.y][n.x] === TERRAIN.AIR) {
+                    grid[n.y][n.x] = TERRAIN.WATER;
+                  }
                 }
               }
             });
