@@ -161,11 +161,31 @@ function setupInput() {
 function handleStart(e) {
   e.preventDefault();
   isMouseDown = true;
-  handleMove(e);
+  
+  const rect = canvas.getBoundingClientRect();
+  let clientX, clientY;
+  
+  if (e.touches) {
+    clientX = e.touches[0].clientX;
+    clientY = e.touches[0].clientY;
+  } else {
+    clientX = e.clientX;
+    clientY = e.clientY;
+  }
+  
+  const canvasX = clientX - rect.left;
+  const canvasY = clientY - rect.top;
+  
+  const x = Math.floor(canvasX / cellSize);
+  const y = Math.floor(canvasY / cellSize);
+  
+  if (isValid(x, y)) {
+    applyTool(x, y);
+  }
 }
 
 function handleMove(e) {
-  if (!isMouseDown) return;
+  if (!isMouseDown && e.type !== 'touchstart' && e.type !== 'mousedown') return;
   e.preventDefault();
   
   const rect = canvas.getBoundingClientRect();
@@ -179,8 +199,12 @@ function handleMove(e) {
     clientY = e.clientY;
   }
   
-  const x = Math.floor((clientX - rect.left) / cellSize);
-  const y = Math.floor((clientY - rect.top) / cellSize);
+  // Calculate position relative to canvas, accounting for actual canvas dimensions
+  const canvasX = clientX - rect.left;
+  const canvasY = clientY - rect.top;
+  
+  const x = Math.floor(canvasX / cellSize);
+  const y = Math.floor(canvasY / cellSize);
   
   if (isValid(x, y)) {
     applyTool(x, y);
