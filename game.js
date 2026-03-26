@@ -43,7 +43,8 @@ const STABILITY = {
 
 // Game state
 let grid = [];
-let pressure = []; // Water pressure grid
+let waterLevel = []; // Water amount per cell (0-1)
+let waterFlow = []; // Flow velocity per cell
 let waterParticles = [];
 let sourcePos = null;
 let objectPos = null;
@@ -51,6 +52,11 @@ let currentTool = 'dig';
 let objectsCollected = 0;
 let totalObjects = 0;
 let isMouseDown = false;
+
+const MAX_WATER = 1.0;
+const FLOW_RATE = 0.15;
+const MIN_FLOW = 0.01;
+const COMPRESSION = 0.02;
 
 // Initialize
 function init() {
@@ -76,7 +82,8 @@ function resizeCanvas() {
 
 function generateWorld() {
   grid = Array(GRID_HEIGHT).fill(0).map(() => Array(GRID_WIDTH).fill(0));
-  pressure = Array(GRID_HEIGHT).fill(0).map(() => Array(GRID_WIDTH).fill(0));
+  waterLevel = Array(GRID_HEIGHT).fill(0).map(() => Array(GRID_WIDTH).fill(0));
+  waterFlow = Array(GRID_HEIGHT).fill(0).map(() => Array(GRID_WIDTH).fill({ x: 0, y: 0 }));
   waterParticles = [];
   objectsCollected = 0;
   totalObjects = 3 + Math.floor(Math.random() * 3);
@@ -233,107 +240,127 @@ function applyTool(x, y) {
 }
 
 function spawnWater() {
-  // Spawn water from source periodically
-  if (Math.random() < 0.3) {
-    waterParticles.push({
-      x: sourcePos.x + Math.random() - 0.5,
-      y: sourcePos.y + 0.5,
-      vx: (Math.random() - 0.5) * 0.5,
-      vy: 0
-    });
+  // Add water directly to cells below source
+  const belowY = sourcePos.y + 1;
+  if (isValid(sourcePos.x, belowY)) {
+    if (grid[belowY][sourcePos.x] === TERRAIN.AIR || grid[belowY][sourcePos.x] === TERRAIN.WATER) {
+      waterLevel[belowY][sourcePos.x] = Math.min(waterLevel[belowY][sourcePos.x] + 0.1, MAX_WATER);
+      if (waterLevel[belowY][sourcePos.x] > 0) {
+        grid[belowY][sourcePos.x] = TERRAIN.WATER;
+      }
+    }
   }
 }
 
 function updateWater() {
-  const newParticles = [];
+  const newWaterLevel = waterLevel.map(row => [...row]);
   
-  for (let particle of waterParticles) {
-    // Apply gravity
-    particle.vy += 0.3;
-    
-    // Apply velocity
-    particle.x += particle.vx;
-    particle.y += particle.vy;
-    
-    // Clamp velocity
-    particle.vy = Math.min(particle.vy, 2);
-    
-    const gridX = Math.floor(particle.x);
-    const gridY = Math.floor(particle.y);
-    
-    // Out of bounds - remove
-    if (!isValid(gridX, gridY)) {
-      continue;
-    }
-    
-    const cell = grid[gridY][gridX];
-    
-    // Collect objects
-    if (cell === TERRAIN.OBJECT) {
-      grid[gridY][gridX] = TERRAIN.AIR;
-      objectsCollected++;
-    }
-    
-    // Hit solid terrain
-    if (cell === TERRAIN.DIRT || cell === TERRAIN.STONE || cell === TERRAIN.MUD || 
-        cell === TERRAIN.SAND) {
-      // Settle into water if velocity is low
-      if (Math.abs(particle.vy) < 0.5 && Math.abs(particle.vx) < 0.3) {
-        // Find air cell above to place water
-        let placeY = gridY;
-        while (placeY > 0 && (grid[placeY][gridX] === TERRAIN.DIRT || 
-               grid[placeY][gridX] === TERRAIN.STONE || grid[placeY][gridX] === TERRAIN.MUD ||
-               grid[placeY][gridX] === TERRAIN.SAND)) {
-          placeY--;
+  // Process each water cell from bottom to top
+  for (let y = GRID_HEIGHT - 1; y >= 0; y--) {
+    for (let x = 0; x < GRID_WIDTH; x++) {
+      if (grid[y][x] !== TERRAIN.WATER || waterLevel[y][x] <= 0) continue;
+      
+      const amount = waterLevel[y][x];
+      let remaining = amount;
+      
+      // Check for collectible objects
+      if (grid[y][x] === TERRAIN.OBJECT) {
+        grid[y][x] = TERRAIN.AIR;
+        objectsCollected++;
+      }
+      
+      // Flow down
+      if (isValid(x, y + 1)) {
+        const below = grid[y + 1][x];
+        if (below === TERRAIN.AIR || below === TERRAIN.WATER) {
+          const belowSpace = MAX_WATER - waterLevel[y + 1][x];
+          const flow = Math.min(remaining, belowSpace, FLOW_RATE);
+          
+          if (flow > MIN_FLOW) {
+            remaining -= flow;
+            newWaterLevel[y + 1][x] = Math.min(newWaterLevel[y + 1][x] + flow, MAX_WATER);
+            if (grid[y + 1][x] === TERRAIN.AIR) grid[y + 1][x] = TERRAIN.WATER;
+            
+            // Erode terrain below with high pressure
+            if (waterLevel[y][x] > 0.7 && Math.random() < 0.02) {
+              erode(x, y + 1);
+            }
+          }
+        } else if (below === TERRAIN.OBJECT) {
+          // Water can displace objects
+          grid[y + 1][x] = TERRAIN.AIR;
+          objectsCollected++;
+        } else {
+          // Solid terrain - apply erosion pressure
+          const depth = getWaterDepth(x, y);
+          if (depth > 3 && Math.random() < 0.01 * depth) {
+            erode(x, y + 1);
+          }
         }
-        if (isValid(gridX, placeY) && grid[placeY][gridX] === TERRAIN.AIR) {
-          grid[placeY][gridX] = TERRAIN.WATER;
+      }
+      
+      // Flow sideways if blocked below or excess water
+      if (remaining > COMPRESSION) {
+        const leftSpace = isValid(x - 1, y) && 
+          (grid[y][x - 1] === TERRAIN.AIR || grid[y][x - 1] === TERRAIN.WATER) ?
+          MAX_WATER - waterLevel[y][x - 1] : 0;
+        
+        const rightSpace = isValid(x + 1, y) && 
+          (grid[y][x + 1] === TERRAIN.AIR || grid[y][x + 1] === TERRAIN.WATER) ?
+          MAX_WATER - waterLevel[y][x + 1] : 0;
+        
+        const totalSpace = leftSpace + rightSpace;
+        
+        if (totalSpace > 0) {
+          const excess = remaining - COMPRESSION;
+          const flowAmount = Math.min(excess, FLOW_RATE);
+          
+          if (leftSpace > 0 && rightSpace > 0) {
+            // Flow to both sides proportionally
+            const leftFlow = flowAmount * (leftSpace / totalSpace);
+            const rightFlow = flowAmount * (rightSpace / totalSpace);
+            
+            remaining -= (leftFlow + rightFlow);
+            newWaterLevel[y][x - 1] += leftFlow;
+            newWaterLevel[y][x + 1] += rightFlow;
+            
+            if (grid[y][x - 1] === TERRAIN.AIR) grid[y][x - 1] = TERRAIN.WATER;
+            if (grid[y][x + 1] === TERRAIN.AIR) grid[y][x + 1] = TERRAIN.WATER;
+          } else if (leftSpace > 0) {
+            const flow = Math.min(flowAmount, leftSpace);
+            remaining -= flow;
+            newWaterLevel[y][x - 1] += flow;
+            if (grid[y][x - 1] === TERRAIN.AIR) grid[y][x - 1] = TERRAIN.WATER;
+          } else if (rightSpace > 0) {
+            const flow = Math.min(flowAmount, rightSpace);
+            remaining -= flow;
+            newWaterLevel[y][x + 1] += flow;
+            if (grid[y][x + 1] === TERRAIN.AIR) grid[y][x + 1] = TERRAIN.WATER;
+          }
         }
-        continue;
       }
       
-      // Bounce
-      particle.vy *= -0.3;
-      particle.vx *= 0.8;
+      newWaterLevel[y][x] = remaining;
       
-      // Try to flow sideways
-      const left = isValid(gridX - 1, gridY) && 
-                   (grid[gridY][gridX - 1] === TERRAIN.AIR || grid[gridY][gridX - 1] === TERRAIN.WATER);
-      const right = isValid(gridX + 1, gridY) && 
-                    (grid[gridY][gridX + 1] === TERRAIN.AIR || grid[gridY][gridX + 1] === TERRAIN.WATER);
-      
-      if (left && !right) particle.vx -= 0.5;
-      else if (right && !left) particle.vx += 0.5;
-      else if (left && right) particle.vx += (Math.random() - 0.5);
-      
-      // Erode terrain based on velocity
-      if (particle.vy > 0.5 && Math.random() < 0.03) {
-        erode(gridX, gridY);
-      }
-      
-      particle.y = gridY - 0.1;
-    }
-    // Hit water - settle into it
-    else if (cell === TERRAIN.WATER) {
-      if (Math.abs(particle.vy) < 0.4) {
-        // Just remove particle, water is already there
-        continue;
-      }
-      // Otherwise keep moving through
-    }
-    // In air - keep falling
-    else if (cell === TERRAIN.AIR) {
-      // Check if should settle
-      if (Math.abs(particle.vy) < 0.2 && Math.abs(particle.vx) < 0.2) {
-        grid[gridY][gridX] = TERRAIN.WATER;
-        continue;
+      // Remove cell if water drained
+      if (remaining < 0.01) {
+        newWaterLevel[y][x] = 0;
+        grid[y][x] = TERRAIN.AIR;
       }
     }
-    
-    newParticles.push(particle);
   }
   
-  waterParticles = newParticles;
+  waterLevel = newWaterLevel;
+}
+
+function getWaterDepth(x, y) {
+  let depth = 0;
+  let checkY = y;
+  while (checkY >= 0 && grid[checkY][x] === TERRAIN.WATER) {
+    depth++;
+    checkY--;
+  }
+  return depth;
 }
 
 function erode(x, y) {
@@ -394,75 +421,8 @@ function checkStability(x, y) {
   }
 }
 
-function calculatePressure() {
-  // Reset pressure
-  for (let y = 0; y < GRID_HEIGHT; y++) {
-    for (let x = 0; x < GRID_WIDTH; x++) {
-      pressure[y][x] = 0;
-    }
-  }
-  
-  // Calculate water pressure from above
-  for (let y = GRID_HEIGHT - 1; y >= 0; y--) {
-    for (let x = 0; x < GRID_WIDTH; x++) {
-      if (grid[y][x] === TERRAIN.WATER) {
-        pressure[y][x] = 1;
-        if (isValid(x, y - 1) && grid[y - 1][x] === TERRAIN.WATER) {
-          pressure[y][x] += pressure[y - 1][x];
-        }
-      }
-    }
-  }
-}
-
-function updateStaticWater() {
-  calculatePressure();
-  
-  // Make static water flow based on pressure
-  for (let y = GRID_HEIGHT - 2; y >= 0; y--) {
-    for (let x = 0; x < GRID_WIDTH; x++) {
-      if (grid[y][x] === TERRAIN.WATER) {
-        const currentPressure = pressure[y][x];
-        
-        // Try to flow down
-        if (isValid(x, y + 1) && grid[y + 1][x] === TERRAIN.AIR) {
-          grid[y][x] = TERRAIN.AIR;
-          grid[y + 1][x] = TERRAIN.WATER;
-        }
-        // Try to flow sideways based on pressure difference
-        else {
-          const leftPressure = isValid(x - 1, y) ? pressure[y][x - 1] : 999;
-          const rightPressure = isValid(x + 1, y) ? pressure[y][x + 1] : 999;
-          
-          // Flow to lower pressure side
-          if (grid[y][x - 1] === TERRAIN.AIR && leftPressure < currentPressure - 1) {
-            grid[y][x] = TERRAIN.AIR;
-            grid[y][x - 1] = TERRAIN.WATER;
-          } else if (grid[y][x + 1] === TERRAIN.AIR && rightPressure < currentPressure - 1) {
-            grid[y][x] = TERRAIN.AIR;
-            grid[y][x + 1] = TERRAIN.WATER;
-          }
-          // Equal pressure - random flow
-          else if (Math.random() < 0.2) {
-            const dir = Math.random() < 0.5 ? -1 : 1;
-            if (isValid(x + dir, y) && grid[y][x + dir] === TERRAIN.AIR) {
-              grid[y][x] = TERRAIN.AIR;
-              grid[y][x + dir] = TERRAIN.WATER;
-            }
-          }
-        }
-        
-        // High pressure erodes terrain below
-        if (currentPressure > 5 && Math.random() < 0.01) {
-          if (isValid(x, y + 1)) {
-            erode(x, y + 1);
-          }
-        }
-      }
-    }
-  }
-  
-  // Sand falls
+function updateFallingMaterials() {
+  // Sand and mud fall through water and air
   for (let y = GRID_HEIGHT - 2; y >= 0; y--) {
     for (let x = 0; x < GRID_WIDTH; x++) {
       if (grid[y][x] === TERRAIN.SAND) {
@@ -471,8 +431,64 @@ function updateStaticWater() {
           grid[y + 1][x] = TERRAIN.SAND;
         } else if (isValid(x, y + 1) && grid[y + 1][x] === TERRAIN.WATER) {
           // Sand displaces water
+          const waterAmt = waterLevel[y + 1][x];
           grid[y][x] = TERRAIN.WATER;
+          waterLevel[y][x] = waterAmt;
           grid[y + 1][x] = TERRAIN.SAND;
+          waterLevel[y + 1][x] = 0;
+        } else {
+          // Sand slides diagonally if blocked
+          const leftClear = isValid(x - 1, y + 1) && 
+            (grid[y + 1][x - 1] === TERRAIN.AIR || grid[y + 1][x - 1] === TERRAIN.WATER) &&
+            (grid[y][x - 1] === TERRAIN.AIR || grid[y][x - 1] === TERRAIN.WATER);
+          const rightClear = isValid(x + 1, y + 1) && 
+            (grid[y + 1][x + 1] === TERRAIN.AIR || grid[y + 1][x + 1] === TERRAIN.WATER) &&
+            (grid[y][x + 1] === TERRAIN.AIR || grid[y][x + 1] === TERRAIN.WATER);
+          
+          if (leftClear && rightClear) {
+            const dir = Math.random() < 0.5 ? -1 : 1;
+            if (grid[y + 1][x + dir] === TERRAIN.WATER) {
+              waterLevel[y][x + dir] = waterLevel[y + 1][x + dir];
+              grid[y][x + dir] = TERRAIN.WATER;
+            } else {
+              grid[y][x + dir] = TERRAIN.AIR;
+            }
+            grid[y + 1][x + dir] = TERRAIN.SAND;
+            grid[y][x] = TERRAIN.AIR;
+            waterLevel[y + 1][x + dir] = 0;
+          } else if (leftClear) {
+            if (grid[y + 1][x - 1] === TERRAIN.WATER) {
+              waterLevel[y][x - 1] = waterLevel[y + 1][x - 1];
+              grid[y][x - 1] = TERRAIN.WATER;
+            } else {
+              grid[y][x - 1] = TERRAIN.AIR;
+            }
+            grid[y + 1][x - 1] = TERRAIN.SAND;
+            grid[y][x] = TERRAIN.AIR;
+            waterLevel[y + 1][x - 1] = 0;
+          } else if (rightClear) {
+            if (grid[y + 1][x + 1] === TERRAIN.WATER) {
+              waterLevel[y][x + 1] = waterLevel[y + 1][x + 1];
+              grid[y][x + 1] = TERRAIN.WATER;
+            } else {
+              grid[y][x + 1] = TERRAIN.AIR;
+            }
+            grid[y + 1][x + 1] = TERRAIN.SAND;
+            grid[y][x] = TERRAIN.AIR;
+            waterLevel[y + 1][x + 1] = 0;
+          }
+        }
+      } else if (grid[y][x] === TERRAIN.MUD && Math.random() < 0.3) {
+        // Mud flows slowly
+        if (isValid(x, y + 1) && grid[y + 1][x] === TERRAIN.AIR) {
+          grid[y][x] = TERRAIN.AIR;
+          grid[y + 1][x] = TERRAIN.MUD;
+        } else if (isValid(x, y + 1) && grid[y + 1][x] === TERRAIN.WATER && Math.random() < 0.5) {
+          const waterAmt = waterLevel[y + 1][x];
+          grid[y][x] = TERRAIN.WATER;
+          waterLevel[y][x] = waterAmt;
+          grid[y + 1][x] = TERRAIN.MUD;
+          waterLevel[y + 1][x] = 0;
         }
       }
     }
@@ -489,20 +505,17 @@ function render() {
       const cell = grid[y][x];
       if (cell === TERRAIN.AIR) continue;
       
-      ctx.fillStyle = COLORS[cell];
+      if (cell === TERRAIN.WATER) {
+        // Draw water with opacity based on level
+        const level = waterLevel[y][x];
+        const alpha = Math.min(level, 1);
+        ctx.fillStyle = `rgba(74, 144, 226, ${alpha})`;
+      } else {
+        ctx.fillStyle = COLORS[cell];
+      }
+      
       ctx.fillRect(x * cellSize, y * cellSize, cellSize, cellSize);
     }
-  }
-  
-  // Draw water particles
-  ctx.fillStyle = COLORS[TERRAIN.WATER];
-  for (let particle of waterParticles) {
-    ctx.fillRect(
-      Math.floor(particle.x * cellSize),
-      Math.floor(particle.y * cellSize),
-      cellSize,
-      cellSize
-    );
   }
   
   // Update UI
@@ -522,10 +535,7 @@ function gameLoop(timestamp = 0) {
   
   spawnWater();
   updateWater();
-  
-  if (Math.random() < 0.3) {
-    updateStaticWater();
-  }
+  updateFallingMaterials();
   
   render();
   requestAnimationFrame(gameLoop);
