@@ -54,9 +54,10 @@ let totalObjects = 0;
 let isMouseDown = false;
 
 const MAX_WATER = 1.0;
-const FLOW_RATE = 0.15;
-const MIN_FLOW = 0.01;
-const COMPRESSION = 0.02;
+const FLOW_RATE = 0.3;
+const MIN_FLOW = 0.001;
+const COMPRESSION = 0.5;
+const GRAVITY_FLOW = 0.5;
 
 // Initialize
 function init() {
@@ -240,11 +241,12 @@ function applyTool(x, y) {
 }
 
 function spawnWater() {
-  // Add water directly to cells below source
+  // Add water directly to cells below source with rate limiting
   const belowY = sourcePos.y + 1;
   if (isValid(sourcePos.x, belowY)) {
     if (grid[belowY][sourcePos.x] === TERRAIN.AIR || grid[belowY][sourcePos.x] === TERRAIN.WATER) {
-      waterLevel[belowY][sourcePos.x] = Math.min(waterLevel[belowY][sourcePos.x] + 0.1, MAX_WATER);
+      const spawnAmount = 0.05;
+      waterLevel[belowY][sourcePos.x] = Math.min(waterLevel[belowY][sourcePos.x] + spawnAmount, MAX_WATER);
       if (waterLevel[belowY][sourcePos.x] > 0) {
         grid[belowY][sourcePos.x] = TERRAIN.WATER;
       }
@@ -254,96 +256,128 @@ function spawnWater() {
 
 function updateWater() {
   const newWaterLevel = waterLevel.map(row => [...row]);
+  const processed = Array(GRID_HEIGHT).fill(0).map(() => Array(GRID_WIDTH).fill(false));
   
   // Process each water cell from bottom to top
   for (let y = GRID_HEIGHT - 1; y >= 0; y--) {
     for (let x = 0; x < GRID_WIDTH; x++) {
-      if (grid[y][x] !== TERRAIN.WATER || waterLevel[y][x] <= 0) continue;
+      if (processed[y][x]) continue;
+      if (grid[y][x] !== TERRAIN.WATER || waterLevel[y][x] <= MIN_FLOW) {
+        if (grid[y][x] === TERRAIN.WATER && waterLevel[y][x] <= MIN_FLOW) {
+          grid[y][x] = TERRAIN.AIR;
+          newWaterLevel[y][x] = 0;
+        }
+        continue;
+      }
       
-      const amount = waterLevel[y][x];
-      let remaining = amount;
+      let amount = waterLevel[y][x];
+      processed[y][x] = true;
       
       // Check for collectible objects
       if (grid[y][x] === TERRAIN.OBJECT) {
-        grid[y][x] = TERRAIN.AIR;
+        grid[y][x] = TERRAIN.WATER;
         objectsCollected++;
       }
       
-      // Flow down
+      // 1. Flow down with gravity (highest priority)
       if (isValid(x, y + 1)) {
         const below = grid[y + 1][x];
-        if (below === TERRAIN.AIR || below === TERRAIN.WATER) {
-          const belowSpace = MAX_WATER - waterLevel[y + 1][x];
-          const flow = Math.min(remaining, belowSpace, FLOW_RATE);
-          
-          if (flow > MIN_FLOW) {
-            remaining -= flow;
-            newWaterLevel[y + 1][x] = Math.min(newWaterLevel[y + 1][x] + flow, MAX_WATER);
-            if (grid[y + 1][x] === TERRAIN.AIR) grid[y + 1][x] = TERRAIN.WATER;
-            
-            // Erode terrain below with high pressure
-            if (waterLevel[y][x] > 0.7 && Math.random() < 0.02) {
-              erode(x, y + 1);
-            }
-          }
-        } else if (below === TERRAIN.OBJECT) {
-          // Water can displace objects
+        
+        if (below === TERRAIN.OBJECT) {
           grid[y + 1][x] = TERRAIN.AIR;
           objectsCollected++;
+        }
+        
+        if (below === TERRAIN.AIR || below === TERRAIN.WATER) {
+          const belowAmount = newWaterLevel[y + 1][x];
+          const availableSpace = MAX_WATER - belowAmount;
+          
+          if (availableSpace > MIN_FLOW) {
+            // Strong gravity flow
+            const flowAmount = Math.min(amount * GRAVITY_FLOW, availableSpace);
+            
+            if (flowAmount > MIN_FLOW) {
+              amount -= flowAmount;
+              newWaterLevel[y + 1][x] = belowAmount + flowAmount;
+              if (grid[y + 1][x] === TERRAIN.AIR) {
+                grid[y + 1][x] = TERRAIN.WATER;
+              }
+              
+              // Erosion from falling water
+              const pressure = getWaterDepth(x, y);
+              if (pressure > 2 && Math.random() < 0.015) {
+                erode(x, y + 1);
+              }
+            }
+          }
         } else {
-          // Solid terrain - apply erosion pressure
-          const depth = getWaterDepth(x, y);
-          if (depth > 3 && Math.random() < 0.01 * depth) {
+          // Blocked below - erosion from pressure
+          const pressure = getWaterDepth(x, y);
+          if (pressure > 4 && Math.random() < 0.008 * Math.min(pressure, 10)) {
             erode(x, y + 1);
           }
         }
       }
       
-      // Flow sideways if blocked below or excess water
-      if (remaining > COMPRESSION) {
-        const leftSpace = isValid(x - 1, y) && 
-          (grid[y][x - 1] === TERRAIN.AIR || grid[y][x - 1] === TERRAIN.WATER) ?
-          MAX_WATER - waterLevel[y][x - 1] : 0;
+      // 2. Equalize water levels horizontally (pressure equilibrium)
+      if (amount > COMPRESSION) {
+        const neighbors = [];
         
-        const rightSpace = isValid(x + 1, y) && 
-          (grid[y][x + 1] === TERRAIN.AIR || grid[y][x + 1] === TERRAIN.WATER) ?
-          MAX_WATER - waterLevel[y][x + 1] : 0;
+        // Check left
+        if (isValid(x - 1, y)) {
+          const left = grid[y][x - 1];
+          if (left === TERRAIN.AIR || left === TERRAIN.WATER) {
+            neighbors.push({
+              x: x - 1,
+              y: y,
+              level: newWaterLevel[y][x - 1]
+            });
+          }
+        }
         
-        const totalSpace = leftSpace + rightSpace;
+        // Check right
+        if (isValid(x + 1, y)) {
+          const right = grid[y][x + 1];
+          if (right === TERRAIN.AIR || right === TERRAIN.WATER) {
+            neighbors.push({
+              x: x + 1,
+              y: y,
+              level: newWaterLevel[y][x + 1]
+            });
+          }
+        }
         
-        if (totalSpace > 0) {
-          const excess = remaining - COMPRESSION;
-          const flowAmount = Math.min(excess, FLOW_RATE);
+        if (neighbors.length > 0) {
+          // Calculate average level for equilibrium
+          const totalLevel = neighbors.reduce((sum, n) => sum + n.level, amount);
+          const avgLevel = totalLevel / (neighbors.length + 1);
           
-          if (leftSpace > 0 && rightSpace > 0) {
-            // Flow to both sides proportionally
-            const leftFlow = flowAmount * (leftSpace / totalSpace);
-            const rightFlow = flowAmount * (rightSpace / totalSpace);
+          // Only flow if we're above average and above compression threshold
+          if (amount > avgLevel + COMPRESSION) {
+            const excessPerCell = (amount - avgLevel) / (neighbors.length + 1);
+            const flowPerNeighbor = Math.min(excessPerCell, FLOW_RATE);
             
-            remaining -= (leftFlow + rightFlow);
-            newWaterLevel[y][x - 1] += leftFlow;
-            newWaterLevel[y][x + 1] += rightFlow;
-            
-            if (grid[y][x - 1] === TERRAIN.AIR) grid[y][x - 1] = TERRAIN.WATER;
-            if (grid[y][x + 1] === TERRAIN.AIR) grid[y][x + 1] = TERRAIN.WATER;
-          } else if (leftSpace > 0) {
-            const flow = Math.min(flowAmount, leftSpace);
-            remaining -= flow;
-            newWaterLevel[y][x - 1] += flow;
-            if (grid[y][x - 1] === TERRAIN.AIR) grid[y][x - 1] = TERRAIN.WATER;
-          } else if (rightSpace > 0) {
-            const flow = Math.min(flowAmount, rightSpace);
-            remaining -= flow;
-            newWaterLevel[y][x + 1] += flow;
-            if (grid[y][x + 1] === TERRAIN.AIR) grid[y][x + 1] = TERRAIN.WATER;
+            neighbors.forEach(n => {
+              const space = MAX_WATER - n.level;
+              const actualFlow = Math.min(flowPerNeighbor, space);
+              
+              if (actualFlow > MIN_FLOW) {
+                amount -= actualFlow;
+                newWaterLevel[n.y][n.x] = n.level + actualFlow;
+                if (grid[n.y][n.x] === TERRAIN.AIR) {
+                  grid[n.y][n.x] = TERRAIN.WATER;
+                }
+              }
+            });
           }
         }
       }
       
-      newWaterLevel[y][x] = remaining;
+      // Update current cell with remaining water
+      newWaterLevel[y][x] = Math.max(0, amount);
       
-      // Remove cell if water drained
-      if (remaining < 0.01) {
+      // Remove water cell if empty
+      if (newWaterLevel[y][x] < MIN_FLOW) {
         newWaterLevel[y][x] = 0;
         grid[y][x] = TERRAIN.AIR;
       }
