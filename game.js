@@ -54,9 +54,9 @@ let totalObjects = 0;
 let isMouseDown = false;
 
 const MAX_WATER = 1.0;
-const MIN_FLOW = 0.01;
-const GRAVITY_RATE = 0.4;
-const SPREAD_RATE = 0.25;
+const MIN_FLOW = 0.001;
+const GRAVITY = 0.5;
+const SPREAD = 0.3;
 
 // Initialize
 function init() {
@@ -240,123 +240,117 @@ function applyTool(x, y) {
 }
 
 function spawnWater() {
-  // Spawn water directly below source
   const spawnY = sourcePos.y + 1;
   if (isValid(sourcePos.x, spawnY)) {
     const cell = grid[spawnY][sourcePos.x];
     if (cell === TERRAIN.AIR || cell === TERRAIN.WATER) {
-      waterLevel[spawnY][sourcePos.x] = Math.min(waterLevel[spawnY][sourcePos.x] + 0.08, MAX_WATER);
+      waterLevel[spawnY][sourcePos.x] = Math.min(waterLevel[spawnY][sourcePos.x] + 0.1, MAX_WATER);
       grid[spawnY][sourcePos.x] = TERRAIN.WATER;
     }
   }
 }
 
 function updateWater() {
-  // Create a copy for the next state
   const newWaterLevel = waterLevel.map(row => [...row]);
   const newGrid = grid.map(row => [...row]);
   
-  // Process from bottom to top for gravity
+  // Bottom-up processing for gravity
   for (let y = GRID_HEIGHT - 1; y >= 0; y--) {
     for (let x = 0; x < GRID_WIDTH; x++) {
       if (grid[y][x] !== TERRAIN.WATER) continue;
       
-      const currentWater = waterLevel[y][x];
-      if (currentWater < MIN_FLOW) {
+      const amount = waterLevel[y][x];
+      if (amount <= 0) {
         newGrid[y][x] = TERRAIN.AIR;
-        newWaterLevel[y][x] = 0;
         continue;
       }
       
-      let remaining = currentWater;
+      let remaining = amount;
       
-      // PHASE 1: Flow downward with gravity
-      if (isValid(x, y + 1)) {
-        const cellBelow = grid[y + 1][x];
+      // Try to flow down
+      if (y < GRID_HEIGHT - 1) {
+        const below = grid[y + 1][x];
         
-        // Check for object collection
-        if (cellBelow === TERRAIN.OBJECT) {
+        if (below === TERRAIN.OBJECT) {
           newGrid[y + 1][x] = TERRAIN.AIR;
           objectsCollected++;
         }
         
-        if (cellBelow === TERRAIN.AIR || cellBelow === TERRAIN.WATER) {
-          const belowWater = newWaterLevel[y + 1][x];
-          const space = MAX_WATER - belowWater;
+        if (below === TERRAIN.AIR || below === TERRAIN.WATER || below === TERRAIN.OBJECT) {
+          const belowLevel = newWaterLevel[y + 1][x];
+          const capacity = MAX_WATER - belowLevel;
+          const flow = Math.min(remaining * GRAVITY, capacity);
           
-          if (space > MIN_FLOW) {
-            const flow = Math.min(remaining * GRAVITY_RATE, space);
+          if (flow > 0) {
             remaining -= flow;
-            newWaterLevel[y + 1][x] = belowWater + flow;
+            newWaterLevel[y + 1][x] += flow;
             newGrid[y + 1][x] = TERRAIN.WATER;
             
-            // Erosion from falling water
-            if (flow > 0.3 && Math.random() < 0.02) {
+            // Erosion chance
+            if (flow > 0.2 && Math.random() < 0.015) {
               erode(x, y + 1);
             }
           }
         } else {
-          // Pressure erosion
+          // Pressure-based erosion when blocked
           const depth = getWaterDepth(x, y);
-          if (depth > 3 && Math.random() < 0.01 * Math.min(depth / 5, 2)) {
+          if (depth > 4 && Math.random() < 0.008) {
             erode(x, y + 1);
           }
         }
       }
       
-      // PHASE 2: Spread horizontally with pressure
-      if (remaining > MIN_FLOW) {
-        const cellBelow = isValid(x, y + 1) ? grid[y + 1][x] : TERRAIN.STONE;
-        const belowWater = isValid(x, y + 1) ? newWaterLevel[y + 1][x] : 0;
+      // Horizontal spread if we have water left
+      if (remaining > MIN_FLOW * 2) {
+        // Only spread if blocked below or nearly full below
+        const below = y < GRID_HEIGHT - 1 ? grid[y + 1][x] : TERRAIN.STONE;
+        const canSpread = below !== TERRAIN.AIR && below !== TERRAIN.WATER;
         
-        // Can spread if: blocked below OR below is getting full
-        const isBlocked = cellBelow !== TERRAIN.AIR && cellBelow !== TERRAIN.WATER;
-        const isFilling = cellBelow === TERRAIN.WATER && belowWater > MAX_WATER * 0.7;
-        const canSpread = isBlocked || isFilling;
+        if (!canSpread && below === TERRAIN.WATER) {
+          const belowLevel = newWaterLevel[y + 1][x];
+          if (belowLevel > MAX_WATER * 0.8) {
+            canSpread = true;
+          }
+        }
         
-        if (canSpread) {
-          // Check both directions
-          const leftX = x - 1;
-          const rightX = x + 1;
-          const spreadTargets = [];
-          
-          // Check left
-          if (isValid(leftX, y)) {
-            const leftCell = grid[y][leftX];
-            if (leftCell === TERRAIN.AIR || leftCell === TERRAIN.WATER || leftCell === TERRAIN.OBJECT) {
-              const leftWater = newWaterLevel[y][leftX];
-              spreadTargets.push({ x: leftX, y: y, water: leftWater });
-            }
-          }
-          
-          // Check right
-          if (isValid(rightX, y)) {
-            const rightCell = grid[y][rightX];
-            if (rightCell === TERRAIN.AIR || rightCell === TERRAIN.WATER || rightCell === TERRAIN.OBJECT) {
-              const rightWater = newWaterLevel[y][rightX];
-              spreadTargets.push({ x: rightX, y: y, water: rightWater });
-            }
-          }
-          
-          // Distribute water based on pressure equalization
-          for (const target of spreadTargets) {
-            if (target.water < remaining) {
-              const diff = remaining - target.water;
-              const flow = diff * SPREAD_RATE;
-              const space = MAX_WATER - target.water;
-              const actualFlow = Math.min(flow, space, remaining * 0.4);
-              
-              if (actualFlow > MIN_FLOW) {
-                remaining -= actualFlow;
-                newWaterLevel[target.y][target.x] = target.water + actualFlow;
-                
-                if (grid[target.y][target.x] === TERRAIN.OBJECT) {
-                  objectsCollected++;
-                  newGrid[target.y][target.x] = TERRAIN.WATER;
-                } else if (grid[target.y][target.x] === TERRAIN.AIR) {
-                  newGrid[target.y][target.x] = TERRAIN.WATER;
-                }
+        if (canSpread || below !== TERRAIN.AIR) {
+          // Try left
+          if (x > 0) {
+            const left = grid[y][x - 1];
+            if (left === TERRAIN.AIR || left === TERRAIN.WATER) {
+              const leftLevel = newWaterLevel[y][x - 1];
+              if (leftLevel < remaining - MIN_FLOW) {
+                const diff = remaining - leftLevel;
+                const flow = Math.min(diff * SPREAD, remaining * 0.5);
+                remaining -= flow;
+                newWaterLevel[y][x - 1] += flow;
+                newGrid[y][x - 1] = TERRAIN.WATER;
               }
+            } else if (left === TERRAIN.OBJECT) {
+              objectsCollected++;
+              newGrid[y][x - 1] = TERRAIN.WATER;
+              newWaterLevel[y][x - 1] = remaining * 0.3;
+              remaining *= 0.7;
+            }
+          }
+          
+          // Try right
+          if (x < GRID_WIDTH - 1) {
+            const right = grid[y][x + 1];
+            if (right === TERRAIN.AIR || right === TERRAIN.WATER) {
+              const rightLevel = newWaterLevel[y][x + 1];
+              if (rightLevel < remaining - MIN_FLOW) {
+                const diff = remaining - rightLevel;
+                const flow = Math.min(diff * SPREAD, remaining * 0.5);
+                remaining -= flow;
+                newWaterLevel[y][x + 1] += flow;
+                newGrid[y][x + 1] = TERRAIN.WATER;
+              }
+            } else if (right === TERRAIN.OBJECT) {
+              objectsCollected++;
+              newGrid[y][x + 1] = TERRAIN.WATER;
+              newWaterLevel[y][x + 1] = remaining * 0.3;
+              remaining *= 0.7;
             }
           }
         }
@@ -364,7 +358,6 @@ function updateWater() {
       
       // Update current cell
       newWaterLevel[y][x] = remaining;
-      
       if (remaining < MIN_FLOW) {
         newGrid[y][x] = TERRAIN.AIR;
         newWaterLevel[y][x] = 0;
