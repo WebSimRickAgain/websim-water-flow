@@ -51,7 +51,6 @@ let currentTool = 'dig';
 let objectsCollected = 0;
 let totalObjects = 0;
 let isMouseDown = false;
-let selectedCell = null; // For moving terrain
 
 // Initialize
 function init() {
@@ -143,7 +142,6 @@ function setupInput() {
       document.querySelectorAll('.tool-btn').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
       currentTool = btn.dataset.tool;
-      selectedCell = null;
     });
   });
   
@@ -222,23 +220,10 @@ function applyTool(x, y) {
   if (cell === TERRAIN.SOURCE) return;
   
   if (currentTool === 'dig') {
-    if (!selectedCell) {
-      // First click - select cell to move
-      if (cell !== TERRAIN.AIR && cell !== TERRAIN.WATER) {
-        selectedCell = { x, y, type: cell };
-        grid[y][x] = TERRAIN.AIR;
-      }
-    } else {
-      // Second click - place selected cell
-      if (cell === TERRAIN.AIR) {
-        grid[y][x] = selectedCell.type;
-        selectedCell = null;
-      }
-    }
-    
-    // Convert stone to sand when dug
-    if (cell === TERRAIN.STONE && !selectedCell) {
+    if (cell === TERRAIN.STONE) {
       grid[y][x] = TERRAIN.SAND;
+    } else if (cell !== TERRAIN.AIR && cell !== TERRAIN.WATER) {
+      grid[y][x] = TERRAIN.AIR;
     }
   } else if (currentTool === 'build') {
     if (cell === TERRAIN.AIR) {
@@ -515,18 +500,6 @@ function render() {
     ctx.fillRect(
       Math.floor(particle.x * cellSize),
       Math.floor(particle.y * cellSize),
-      cellSize,
-      cellSize
-    );
-  }
-  
-  // Draw selected cell indicator
-  if (selectedCell) {
-    ctx.strokeStyle = '#fff';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(
-      selectedCell.x * cellSize,
-      selectedCell.y * cellSize,
       cellSize,
       cellSize
     );
