@@ -232,7 +232,6 @@ function spawnWater() {
       vx: (Math.random() - 0.5) * 0.5,
       vy: 0
     });
-    totalWaterSpawned++;
   }
 }
 
